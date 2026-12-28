@@ -298,6 +298,7 @@ arquivo [deploy/Caddyfile](deploy/Caddyfile) publica **somente**
 2. Instale o Caddy (https://caddyserver.com/docs/install#debian-ubuntu-raspbian)
    e aplique a configuração:
    ```bash
+   cd lakera-ollama-chat-lab/
    sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
    sudo sed -i 's/redteam.example.com/SEU-HOSTNAME/' /etc/caddy/Caddyfile
    sudo systemctl reload caddy
