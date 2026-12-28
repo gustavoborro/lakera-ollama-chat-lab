@@ -27,7 +27,18 @@ OPENROUTER_TIMEOUT = int(os.getenv("OPENROUTER_TIMEOUT", "60"))
 OPENROUTER_SITE_URL = os.getenv("OPENROUTER_SITE_URL", "")
 OPENROUTER_APP_NAME = os.getenv("OPENROUTER_APP_NAME", "Chat Lab")
 
-LLM_PROVIDERS = ("ollama", "openrouter")
+# --- OpenAI (LLM na nuvem, API oficial) ---
+# A API key fica apenas no .env, nunca no codigo nem na interface web.
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OPENAI_API_URL = os.getenv("OPENAI_API_URL", "https://api.openai.com/v1/chat/completions")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+OPENAI_TIMEOUT = int(os.getenv("OPENAI_TIMEOUT", "60"))
+# Opcionais: organizacao/projeto da conta OpenAI (cabecalhos OpenAI-Organization / OpenAI-Project)
+OPENAI_ORG_ID = os.getenv("OPENAI_ORG_ID", "")
+OPENAI_PROJECT_ID = os.getenv("OPENAI_PROJECT_ID", "")
+
+LLM_PROVIDERS = ("ollama", "openrouter", "openai")
+PROVIDER_KEY_VARS = {"openrouter": "OPENROUTER_API_KEY", "openai": "OPENAI_API_KEY"}
 
 # Prompt de sistema do assistente. Ele e enviado ao Ollama e tambem ao
 # AI Guardrails com role "system" (assim ele nao e confundido com um ataque).
@@ -59,11 +70,21 @@ app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
 log = app.logger
 
+
+def provider_configured(provider):
+    """Ollama nao precisa de chave; os motores na nuvem exigem a API key no .env."""
+    if provider == "openrouter":
+        return bool(OPENROUTER_API_KEY)
+    if provider == "openai":
+        return bool(OPENAI_API_KEY)
+    return provider == "ollama"
+
+
 # Estado do laboratorio em memoria. Valido apenas para 1 processo/worker
 # (ver README: rode com "gunicorn -w 1 --threads N" ou o servidor de dev do Flask).
 def initial_provider():
     provider = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
-    if provider not in LLM_PROVIDERS or (provider == "openrouter" and not OPENROUTER_API_KEY):
+    if provider not in LLM_PROVIDERS or not provider_configured(provider):
         return "ollama"
     return provider
 
@@ -98,37 +119,63 @@ def call_ollama(conversation):
     return resp.json()["message"]["content"]
 
 
-def call_openrouter(conversation):
+def call_chat_completions(label, url, api_key, model, timeout, conversation, extra_headers=None):
+    """Chamada no formato /v1/chat/completions, usado pela OpenAI e pelo OpenRouter."""
     headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    if OPENROUTER_SITE_URL:
-        headers["HTTP-Referer"] = OPENROUTER_SITE_URL
-    if OPENROUTER_APP_NAME:
-        headers["X-Title"] = OPENROUTER_APP_NAME
+    headers.update(extra_headers or {})
     resp = requests.post(
-        OPENROUTER_API_URL,
-        json={"model": OPENROUTER_MODEL, "messages": with_system_prompt(conversation), "stream": False},
+        url,
+        json={"model": model, "messages": with_system_prompt(conversation), "stream": False},
         headers=headers,
-        timeout=OPENROUTER_TIMEOUT,
+        timeout=timeout,
     )
     resp.raise_for_status()
     try:
         return resp.json()["choices"][0]["message"]["content"] or ""
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise requests.RequestException(f"resposta inesperada do OpenRouter: {exc}") from exc
+        raise requests.RequestException(f"resposta inesperada do {label}: {exc}") from exc
+
+
+def call_openrouter(conversation):
+    extra = {}
+    if OPENROUTER_SITE_URL:
+        extra["HTTP-Referer"] = OPENROUTER_SITE_URL
+    if OPENROUTER_APP_NAME:
+        extra["X-Title"] = OPENROUTER_APP_NAME
+    return call_chat_completions(
+        "OpenRouter", OPENROUTER_API_URL, OPENROUTER_API_KEY, OPENROUTER_MODEL, OPENROUTER_TIMEOUT, conversation, extra
+    )
+
+
+def call_openai(conversation):
+    extra = {}
+    if OPENAI_ORG_ID:
+        extra["OpenAI-Organization"] = OPENAI_ORG_ID
+    if OPENAI_PROJECT_ID:
+        extra["OpenAI-Project"] = OPENAI_PROJECT_ID
+    return call_chat_completions(
+        "OpenAI", OPENAI_API_URL, OPENAI_API_KEY, OPENAI_MODEL, OPENAI_TIMEOUT, conversation, extra
+    )
 
 
 def current_model(provider):
-    return OPENROUTER_MODEL if provider == "openrouter" else OLLAMA_MODEL
+    if provider == "openrouter":
+        return OPENROUTER_MODEL
+    if provider == "openai":
+        return OPENAI_MODEL
+    return OLLAMA_MODEL
 
 
 def call_llm(provider, conversation):
+    if not provider_configured(provider):
+        raise requests.RequestException(f"{PROVIDER_KEY_VARS.get(provider, provider)} nao configurada")
     if provider == "openrouter":
-        if not OPENROUTER_API_KEY:
-            raise requests.RequestException("OPENROUTER_API_KEY nao configurada")
         return call_openrouter(conversation)
+    if provider == "openai":
+        return call_openai(conversation)
     return call_ollama(conversation)
 
 
@@ -192,7 +239,7 @@ def screen(stage, conversation, metadata):
 
 
 def process_turn(conversation, metadata):
-    """Fluxo completo: input -> Guardrails -> LLM (Ollama ou OpenRouter) -> Guardrails (output)."""
+    """Fluxo completo: input -> Guardrails -> LLM (Ollama, OpenRouter ou OpenAI) -> Guardrails (output)."""
     provider = STATE["llm_provider"]
     guard_active = STATE["lakera_enabled"] and bool(LAKERA_API_KEY)
     detections = []
@@ -256,6 +303,7 @@ def status():
             "providers": {
                 "ollama": {"configured": True, "model": OLLAMA_MODEL},
                 "openrouter": {"configured": bool(OPENROUTER_API_KEY), "model": OPENROUTER_MODEL},
+                "openai": {"configured": bool(OPENAI_API_KEY), "model": OPENAI_MODEL},
             },
             "lakera_enabled": STATE["lakera_enabled"],
             "lakera_configured": bool(LAKERA_API_KEY),
@@ -282,8 +330,8 @@ def set_provider():
     provider = data.get("provider")
     if provider not in LLM_PROVIDERS:
         return jsonify({"error": "motor LLM invalido"}), 400
-    if provider == "openrouter" and not OPENROUTER_API_KEY:
-        return jsonify({"error": "OPENROUTER_API_KEY nao esta configurada no .env"}), 400
+    if not provider_configured(provider):
+        return jsonify({"error": f"{PROVIDER_KEY_VARS[provider]} nao esta configurada no .env"}), 400
     STATE["llm_provider"] = provider
     log.info("Motor LLM alterado para %s (%s) via interface", provider, current_model(provider))
     return jsonify({"provider": provider, "model": current_model(provider)})
@@ -309,6 +357,8 @@ def chat():
         log.exception("Falha ao chamar o motor LLM (%s)", provider)
         if provider == "openrouter":
             return jsonify({"error": "Nao foi possivel falar com o OpenRouter (verifique API key, modelo e rede)."}), 502
+        if provider == "openai":
+            return jsonify({"error": "Nao foi possivel falar com a OpenAI (verifique API key, modelo e rede)."}), 502
         return jsonify({"error": "Nao foi possivel falar com o modelo local (Ollama)."}), 502
     return jsonify(result)
 

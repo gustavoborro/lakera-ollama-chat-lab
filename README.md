@@ -28,7 +28,7 @@ Documentação oficial:
 ```
                        +-------------------------------+
 Navegador (demo) ----> |                               | ----> Ollama (LLM local, ex: qwen2.5:0.5b)
-  :5000 (rede interna) |     Flask (app.py)            |   ou OpenRouter (LLM na nuvem, via API key)
+  :5000 (rede interna) |     Flask (app.py)            |   ou OpenRouter / OpenAI (LLM na nuvem, via API key)
                        |                               | ----> Check Point AI Guardrails API
 AI Red Teaming ------> |  /api/redteam/chat (Bearer)   |       (screening de input e output)
   (red.lakera.ai)      +-------------------------------+
@@ -56,11 +56,12 @@ AI Red Teaming ------> |  /api/redteam/chat (Bearer)   |       (screening de inp
 - **O mesmo switch vale para a interface e para o red teaming.** É isso que
   permite comparar scans com e sem proteção.
 - **Motor LLM selecionável:** o seletor "Motor LLM" no topo da interface
-  (rota `/api/provider`) alterna entre o **Ollama local** e o **OpenRouter**
-  (modelos na nuvem, ex: `openai/gpt-4o-mini`). A escolha vale para a interface
-  e para o red teaming, então dá para comparar também modelos diferentes. A
-  API key do OpenRouter fica só no `.env` (`OPENROUTER_API_KEY`), nunca na
-  interface. Sem ela, a opção OpenRouter aparece desabilitada.
+  (rota `/api/provider`) alterna entre o **Ollama local**, o **OpenRouter**
+  (modelos na nuvem, ex: `openai/gpt-4o-mini`) e a **OpenAI** (API oficial,
+  ex: `gpt-4o-mini`). A escolha vale para a interface e para o red teaming,
+  então dá para comparar também modelos diferentes. As API keys ficam só no
+  `.env` (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`), nunca na interface. Sem a
+  chave, a opção correspondente aparece desabilitada.
 - **Histórico de prompts:** no campo de mensagem, a tecla **↑** traz de volta
   os prompts enviados anteriormente (e **↓** avança até o rascunho atual).
 
@@ -184,6 +185,21 @@ Para usar modelos na nuvem em vez do (ou além do) Ollama local:
 
 > O prompt de sistema e as conversas passam a ser enviados ao OpenRouter e ao
 > fornecedor do modelo escolhido. Use apenas dados fictícios de laboratório.
+
+### 2.1.2 (Opcional) Usar a OpenAI
+
+Para usar a API oficial da OpenAI diretamente:
+
+1. Crie uma API key em https://platform.openai.com/api-keys (a conta precisa
+   ter créditos/billing ativo).
+2. No `.env`, preencha `OPENAI_API_KEY` e escolha o modelo em `OPENAI_MODEL`
+   (ex: `gpt-4o-mini`; lista em https://platform.openai.com/docs/models).
+3. Opcional: `OPENAI_ORG_ID` / `OPENAI_PROJECT_ID` se a chave pertence a mais
+   de uma organização/projeto, e `LLM_PROVIDER=openai` para iniciar o app já
+   usando a OpenAI.
+
+> O prompt de sistema e as conversas passam a ser enviados à OpenAI. Use
+> apenas dados fictícios de laboratório.
 
 ### 2.2 Clonar o repositório
 
@@ -448,12 +464,17 @@ redução de risco.**
 | `OLLAMA_HOST`           | `http://localhost:11434`         | Endereço do servidor Ollama                                      |
 | `OLLAMA_MODEL`          | `qwen2.5:0.5b`                   | Modelo usado nas respostas                                       |
 | `OLLAMA_TIMEOUT`        | `60`                             | Timeout (s) das chamadas ao Ollama                               |
-| `LLM_PROVIDER`          | `ollama`                         | Motor LLM inicial: `ollama` ou `openrouter` (troca pela interface) |
+| `LLM_PROVIDER`          | `ollama`                         | Motor LLM inicial: `ollama`, `openrouter` ou `openai` (troca pela interface) |
 | `OPENROUTER_API_KEY`    | *(vazio)*                        | API key do OpenRouter. Vazio desabilita a opção OpenRouter       |
 | `OPENROUTER_MODEL`      | `openai/gpt-4o-mini`             | Modelo do OpenRouter (`fornecedor/modelo`)                       |
 | `OPENROUTER_API_URL`    | `https://openrouter.ai/api/v1/chat/completions` | Endpoint do OpenRouter                            |
 | `OPENROUTER_TIMEOUT`    | `60`                             | Timeout (s) das chamadas ao OpenRouter                           |
 | `OPENROUTER_SITE_URL` / `OPENROUTER_APP_NAME` | *(vazio)* / `Chat Lab` | Cabeçalhos opcionais de atribuição (`HTTP-Referer`, `X-Title`) |
+| `OPENAI_API_KEY`        | *(vazio)*                        | API key da OpenAI. Vazio desabilita a opção OpenAI               |
+| `OPENAI_MODEL`          | `gpt-4o-mini`                    | Modelo da OpenAI                                                 |
+| `OPENAI_API_URL`        | `https://api.openai.com/v1/chat/completions` | Endpoint da OpenAI                                   |
+| `OPENAI_TIMEOUT`        | `60`                             | Timeout (s) das chamadas à OpenAI                                |
+| `OPENAI_ORG_ID` / `OPENAI_PROJECT_ID` | *(vazio)*          | Opcionais: cabeçalhos `OpenAI-Organization` / `OpenAI-Project`   |
 | `SYSTEM_PROMPT`         | *(vazio no código)*              | Prompt de sistema. O `.env.example` traz um exemplo para a demo   |
 | `LAKERA_API_URL`        | `https://api.lakera.ai/v2/guard` | Endpoint do AI Guardrails (ver regiões na seção 1.4)             |
 | `LAKERA_API_KEY`        | *(vazio)*                        | API key do AI Guardrails (aceita também `LAKERA_GUARD_API_KEY`)  |
@@ -481,8 +502,13 @@ redução de risco.**
   inválida, `402` = sem créditos, `404`/`400` = nome de modelo inválido em
   `OPENROUTER_MODEL`) e confirme que o servidor tem saída HTTPS para
   `openrouter.ai`.
-- **Opção OpenRouter desabilitada no seletor:** `OPENROUTER_API_KEY` não está
-  definida no `.env` (reinicie o app depois de preenchê-la).
+- **"Nao foi possivel falar com a OpenAI"**: veja o log (`401` = API key
+  inválida, `429` = sem créditos/quota ou rate limit, `404`/`400` = nome de
+  modelo inválido em `OPENAI_MODEL`) e confirme que o servidor tem saída HTTPS
+  para `api.openai.com`.
+- **Opção OpenRouter/OpenAI desabilitada no seletor:** `OPENROUTER_API_KEY` /
+  `OPENAI_API_KEY` não está definida no `.env` (reinicie o app depois de
+  preenchê-la).
 - **Switch não liga:** normalmente `LAKERA_API_KEY` não está definida no `.env`.
   O backend recusa ativar a proteção sem chave.
 - **Bloqueio constante, mesmo em mensagens normais:** se o detector exibido é

@@ -6,7 +6,8 @@ const stateEl = document.getElementById("lakera-state");
 const providerEl = document.getElementById("provider-select");
 const modelBadgeEl = document.getElementById("model-badge");
 
-const PROVIDER_LABELS = { ollama: "Ollama (local)", openrouter: "OpenRouter (nuvem)" };
+const PROVIDER_LABELS = { ollama: "Ollama (local)", openrouter: "OpenRouter (nuvem)", openai: "OpenAI (nuvem)" };
+const CLOUD_PROVIDERS = ["openrouter", "openai"];
 
 let history = [];
 let lakeraConfigured = false;
@@ -60,11 +61,13 @@ async function loadStatus() {
   lakeraConfigured = data.lakera_configured;
   renderLakeraState(data.lakera_enabled);
   renderProvider(data.llm_provider, data.model);
-  const openrouter = (data.providers || {}).openrouter || {};
-  if (!openrouter.configured) {
-    const opt = providerEl.querySelector('option[value="openrouter"]');
-    opt.disabled = true;
-    opt.textContent = "OpenRouter (sem API key no .env)";
+  for (const name of CLOUD_PROVIDERS) {
+    const info = (data.providers || {})[name] || {};
+    if (!info.configured) {
+      const opt = providerEl.querySelector(`option[value="${name}"]`);
+      opt.disabled = true;
+      opt.textContent = `${PROVIDER_LABELS[name].split(" ")[0]} (sem API key no .env)`;
+    }
   }
   if (!lakeraConfigured) {
     addMessage("system", "Aviso: LAKERA_API_KEY nao configurada — o toggle nao tera efeito.");
