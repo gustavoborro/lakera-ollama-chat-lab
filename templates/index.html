@@ -12,6 +12,13 @@
       <h1>Chat Lab</h1>
       <span class="model-badge" id="model-badge">modelo: {{ model }}</span>
     </div>
+    <div class="provider-select">
+      <label for="provider-select">Motor LLM</label>
+      <select id="provider-select">
+        <option value="ollama">Ollama (local)</option>
+        <option value="openrouter">OpenRouter (nuvem)</option>
+      </select>
+    </div>
     <div class="lakera-toggle">
       <span>Check Point AI Guardrails</span>
       <label class="switch">
@@ -29,7 +36,7 @@
         id="message-input"
         type="text"
         autocomplete="off"
-        placeholder="Digite sua mensagem..."
+        placeholder="Digite sua mensagem... (↑/↓ para prompts anteriores)"
         maxlength="4000"
       />
       <button type="submit">Enviar</button>

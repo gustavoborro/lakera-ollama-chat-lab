@@ -14,6 +14,8 @@ body {
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
   align-items: center;
   padding: 12px 20px;
@@ -38,6 +40,28 @@ body {
   background: #1f242e;
   padding: 4px 8px;
   border-radius: 999px;
+}
+
+.provider-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.provider-select select {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #2b313d;
+  background: #1f242e;
+  color: #e8e8e8;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.provider-select select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .lakera-toggle {
