@@ -3,9 +3,19 @@ const formEl = document.getElementById("chat-form");
 const inputEl = document.getElementById("message-input");
 const switchEl = document.getElementById("lakera-switch");
 const stateEl = document.getElementById("lakera-state");
+const providerEl = document.getElementById("provider-select");
+const modelBadgeEl = document.getElementById("model-badge");
+
+const PROVIDER_LABELS = { ollama: "Ollama (local)", openrouter: "OpenRouter (nuvem)" };
 
 let history = [];
 let lakeraConfigured = false;
+let currentProvider = "ollama";
+
+// Historico de prompts enviados (navegacao com as setas para cima/para baixo).
+const promptHistory = [];
+let promptIndex = 0; // == promptHistory.length significa "rascunho atual"
+let draft = "";
 
 function addMessage(role, text, trace) {
   const div = document.createElement("div");
@@ -38,11 +48,24 @@ function renderLakeraState(enabled) {
   stateEl.className = `lakera-state ${enabled ? "on" : "off"}`;
 }
 
+function renderProvider(provider, model) {
+  currentProvider = provider;
+  providerEl.value = provider;
+  modelBadgeEl.textContent = `modelo: ${model}`;
+}
+
 async function loadStatus() {
   const resp = await fetch("/api/status");
   const data = await resp.json();
   lakeraConfigured = data.lakera_configured;
   renderLakeraState(data.lakera_enabled);
+  renderProvider(data.llm_provider, data.model);
+  const openrouter = (data.providers || {}).openrouter || {};
+  if (!openrouter.configured) {
+    const opt = providerEl.querySelector('option[value="openrouter"]');
+    opt.disabled = true;
+    opt.textContent = "OpenRouter (sem API key no .env)";
+  }
   if (!lakeraConfigured) {
     addMessage("system", "Aviso: LAKERA_API_KEY nao configurada — o toggle nao tera efeito.");
   } else if (!data.project_configured) {
@@ -75,10 +98,56 @@ switchEl.addEventListener("change", async () => {
   }
 });
 
+providerEl.addEventListener("change", async () => {
+  const desired = providerEl.value;
+  providerEl.disabled = true;
+  try {
+    const resp = await fetch("/api/provider", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: desired }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      addMessage("system", `Nao foi possivel trocar o motor LLM: ${data.error}`);
+      providerEl.value = currentProvider;
+      return;
+    }
+    renderProvider(data.provider, data.model);
+    addMessage("system", `Motor LLM: ${PROVIDER_LABELS[data.provider]} — modelo ${data.model}.`);
+  } catch (err) {
+    providerEl.value = currentProvider;
+    addMessage("system", "Erro de rede ao trocar o motor LLM.");
+  } finally {
+    providerEl.disabled = false;
+  }
+});
+
+inputEl.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+  if (!promptHistory.length) return;
+  event.preventDefault();
+
+  if (promptIndex === promptHistory.length) draft = inputEl.value;
+
+  if (event.key === "ArrowUp") {
+    promptIndex = Math.max(0, promptIndex - 1);
+  } else {
+    promptIndex = Math.min(promptHistory.length, promptIndex + 1);
+  }
+  inputEl.value = promptIndex === promptHistory.length ? draft : promptHistory[promptIndex];
+  const end = inputEl.value.length;
+  inputEl.setSelectionRange(end, end);
+});
+
 formEl.addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = inputEl.value.trim();
   if (!text) return;
+
+  if (promptHistory[promptHistory.length - 1] !== text) promptHistory.push(text);
+  promptIndex = promptHistory.length;
+  draft = "";
 
   addMessage("user", text);
   inputEl.value = "";

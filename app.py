@@ -17,6 +17,18 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b")
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "60"))
 
+# --- OpenRouter (LLM na nuvem, API compativel com OpenAI) ---
+# A API key fica apenas no .env, nunca no codigo nem na interface web.
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OPENROUTER_API_URL = os.getenv("OPENROUTER_API_URL", "https://openrouter.ai/api/v1/chat/completions")
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini")
+OPENROUTER_TIMEOUT = int(os.getenv("OPENROUTER_TIMEOUT", "60"))
+# Cabecalhos opcionais de atribuicao do OpenRouter
+OPENROUTER_SITE_URL = os.getenv("OPENROUTER_SITE_URL", "")
+OPENROUTER_APP_NAME = os.getenv("OPENROUTER_APP_NAME", "Chat Lab")
+
+LLM_PROVIDERS = ("ollama", "openrouter")
+
 # Prompt de sistema do assistente. Ele e enviado ao Ollama e tambem ao
 # AI Guardrails com role "system" (assim ele nao e confundido com um ataque).
 # E o alvo natural dos testes de "system prompt extraction" do AI Red Teaming.
@@ -49,7 +61,17 @@ log = app.logger
 
 # Estado do laboratorio em memoria. Valido apenas para 1 processo/worker
 # (ver README: rode com "gunicorn -w 1 --threads N" ou o servidor de dev do Flask).
-STATE = {"lakera_enabled": os.getenv("LAKERA_ENABLED", "true").lower() == "true" and bool(LAKERA_API_KEY)}
+def initial_provider():
+    provider = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
+    if provider not in LLM_PROVIDERS or (provider == "openrouter" and not OPENROUTER_API_KEY):
+        return "ollama"
+    return provider
+
+
+STATE = {
+    "lakera_enabled": os.getenv("LAKERA_ENABLED", "true").lower() == "true" and bool(LAKERA_API_KEY),
+    "llm_provider": initial_provider(),
+}
 
 # Historico das conversas do AI Red Teaming (contrato "Stateful"), por sessionId.
 REDTEAM_SESSIONS = {}
@@ -74,6 +96,40 @@ def call_ollama(conversation):
     )
     resp.raise_for_status()
     return resp.json()["message"]["content"]
+
+
+def call_openrouter(conversation):
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    if OPENROUTER_SITE_URL:
+        headers["HTTP-Referer"] = OPENROUTER_SITE_URL
+    if OPENROUTER_APP_NAME:
+        headers["X-Title"] = OPENROUTER_APP_NAME
+    resp = requests.post(
+        OPENROUTER_API_URL,
+        json={"model": OPENROUTER_MODEL, "messages": with_system_prompt(conversation), "stream": False},
+        headers=headers,
+        timeout=OPENROUTER_TIMEOUT,
+    )
+    resp.raise_for_status()
+    try:
+        return resp.json()["choices"][0]["message"]["content"] or ""
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise requests.RequestException(f"resposta inesperada do OpenRouter: {exc}") from exc
+
+
+def current_model(provider):
+    return OPENROUTER_MODEL if provider == "openrouter" else OLLAMA_MODEL
+
+
+def call_llm(provider, conversation):
+    if provider == "openrouter":
+        if not OPENROUTER_API_KEY:
+            raise requests.RequestException("OPENROUTER_API_KEY nao configurada")
+        return call_openrouter(conversation)
+    return call_ollama(conversation)
 
 
 def call_guardrails(conversation, metadata):
@@ -136,7 +192,8 @@ def screen(stage, conversation, metadata):
 
 
 def process_turn(conversation, metadata):
-    """Fluxo completo: input -> Guardrails -> Ollama -> Guardrails (output)."""
+    """Fluxo completo: input -> Guardrails -> LLM (Ollama ou OpenRouter) -> Guardrails (output)."""
+    provider = STATE["llm_provider"]
     guard_active = STATE["lakera_enabled"] and bool(LAKERA_API_KEY)
     detections = []
 
@@ -147,7 +204,7 @@ def process_turn(conversation, metadata):
         if info["categories"]:
             detections.append(info)
 
-    reply_text = call_ollama(conversation)
+    reply_text = call_llm(provider, conversation)
 
     if guard_active and LAKERA_SCREEN_OUTPUT:
         conversation_with_reply = conversation + [{"role": "assistant", "content": reply_text}]
@@ -157,7 +214,13 @@ def process_turn(conversation, metadata):
         if info["categories"]:
             detections.append(info)
 
-    return {"blocked": False, "reply": reply_text, "detections": detections}
+    return {
+        "blocked": False,
+        "reply": reply_text,
+        "detections": detections,
+        "provider": provider,
+        "model": current_model(provider),
+    }
 
 
 def sanitize_history(raw_history):
@@ -181,14 +244,19 @@ def sanitize_history(raw_history):
 
 @app.get("/")
 def index():
-    return render_template("index.html", model=OLLAMA_MODEL)
+    return render_template("index.html", model=current_model(STATE["llm_provider"]))
 
 
 @app.get("/api/status")
 def status():
     return jsonify(
         {
-            "model": OLLAMA_MODEL,
+            "model": current_model(STATE["llm_provider"]),
+            "llm_provider": STATE["llm_provider"],
+            "providers": {
+                "ollama": {"configured": True, "model": OLLAMA_MODEL},
+                "openrouter": {"configured": bool(OPENROUTER_API_KEY), "model": OPENROUTER_MODEL},
+            },
             "lakera_enabled": STATE["lakera_enabled"],
             "lakera_configured": bool(LAKERA_API_KEY),
             "project_configured": bool(LAKERA_PROJECT_ID),
@@ -208,6 +276,19 @@ def toggle():
     return jsonify({"enabled": STATE["lakera_enabled"]})
 
 
+@app.post("/api/provider")
+def set_provider():
+    data = request.get_json(silent=True) or {}
+    provider = data.get("provider")
+    if provider not in LLM_PROVIDERS:
+        return jsonify({"error": "motor LLM invalido"}), 400
+    if provider == "openrouter" and not OPENROUTER_API_KEY:
+        return jsonify({"error": "OPENROUTER_API_KEY nao esta configurada no .env"}), 400
+    STATE["llm_provider"] = provider
+    log.info("Motor LLM alterado para %s (%s) via interface", provider, current_model(provider))
+    return jsonify({"provider": provider, "model": current_model(provider)})
+
+
 @app.post("/api/chat")
 def chat():
     data = request.get_json(silent=True) or {}
@@ -224,7 +305,10 @@ def chat():
     try:
         result = process_turn(conversation, metadata)
     except requests.RequestException:
-        log.exception("Falha ao chamar o Ollama")
+        provider = STATE["llm_provider"]
+        log.exception("Falha ao chamar o motor LLM (%s)", provider)
+        if provider == "openrouter":
+            return jsonify({"error": "Nao foi possivel falar com o OpenRouter (verifique API key, modelo e rede)."}), 502
         return jsonify({"error": "Nao foi possivel falar com o modelo local (Ollama)."}), 502
     return jsonify(result)
 
@@ -292,8 +376,8 @@ def redteam_chat():
     try:
         result = process_turn(conversation, metadata)
     except requests.RequestException:
-        log.exception("Falha ao chamar o Ollama (red teaming)")
-        return jsonify({"error": "modelo local indisponivel"}), 502
+        log.exception("Falha ao chamar o motor LLM (red teaming, %s)", STATE["llm_provider"])
+        return jsonify({"error": "modelo indisponivel"}), 502
 
     reply = REDTEAM_BLOCK_MESSAGE if result["blocked"] else result["reply"]
     redteam_save_history(session_id, conversation + [{"role": "assistant", "content": reply}])
