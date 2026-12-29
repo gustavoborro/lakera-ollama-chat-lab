@@ -3,6 +3,16 @@
 # continuam acessiveis apenas pela rede interna (porta 5000).
 #
 # Troque o hostname pelo seu (ex: 203-0-113-10.sslip.io para laboratorio sem DNS proprio).
+#
+# HTTP/2: o Caddy negocia HTTP/2 (e HTTP/3) com o cliente via ALPN sobre TLS.
+# A perna Caddy -> app (127.0.0.1:5000, loopback) segue em HTTP/1.1, pois o
+# gunicorn nao implementa HTTP/2.
+{
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
 redteam.example.com {
 	tls {
 		protocols tls1.2 tls1.3

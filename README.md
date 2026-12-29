@@ -59,12 +59,22 @@ AI Red Teaming ------> |  /api/redteam/chat (Bearer)   |       (screening de inp
   (rota `/api/provider`) alterna entre o **Ollama local**, o **OpenRouter**
   (modelos na nuvem, ex: `openai/gpt-4o-mini`), a **OpenAI** (API oficial,
   ex: `gpt-4o-mini`) e o **Groq** (inferência rápida de modelos abertos, ex:
-  `llama-3.1-8b-instant`). A escolha vale para a interface e para o red
+  `openai/gpt-oss-120b`). A escolha vale para a interface e para o red
   teaming, então dá para comparar também modelos diferentes. As API keys ficam
   só no `.env` (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`), nunca
   na interface. Sem a chave, a opção correspondente aparece desabilitada.
 - **Histórico de prompts:** no campo de mensagem, a tecla **↑** traz de volta
   os prompts enviados anteriormente (e **↓** avança até o rascunho atual).
+- **HTTP/2:** as chamadas de saída para as APIs na nuvem (OpenAI, OpenRouter,
+  Groq e AI Guardrails) usam um cliente `httpx` compartilhado com HTTP/2,
+  negociado via ALPN sobre TLS 1.2+ e com verificação de certificado sempre
+  ativa. As conexões são reaproveitadas e multiplexadas entre requisições. O
+  log mostra a versão usada em cada chamada (ex: `Groq respondeu 200 via
+  HTTP/2`). O Ollama local (`http://`, sem TLS) continua em HTTP/1.1. Na
+  entrada, o Caddy atende o AI Red Teaming em HTTP/2 (e HTTP/3). A interface
+  na porta 5000 fica em HTTP/1.1, porque o gunicorn não implementa HTTP/2 e os
+  navegadores só usam HTTP/2 com TLS. Para desligar o HTTP/2 nas chamadas de
+  saída, use `HTTP2_ENABLED=false`.
 
 ---
 
@@ -210,7 +220,7 @@ do Groq:
 1. Crie uma API key em https://console.groq.com/keys (há um plano gratuito
    com limites de uso).
 2. No `.env`, preencha `GROQ_API_KEY` e escolha o modelo em `GROQ_MODEL`
-   (ex: `llama-3.1-8b-instant`; lista em https://console.groq.com/docs/models).
+   (ex: `openai/gpt-oss-120b`; lista em https://console.groq.com/docs/models).
 3. Opcional: `LLM_PROVIDER=groq` para iniciar o app já usando o Groq.
 
 > O prompt de sistema e as conversas passam a ser enviados ao Groq. Use
@@ -479,6 +489,7 @@ redução de risco.**
 | `OLLAMA_MODEL`          | `qwen2.5:0.5b`                   | Modelo usado nas respostas                                       |
 | `OLLAMA_TIMEOUT`        | `60`                             | Timeout (s) das chamadas ao Ollama                               |
 | `LLM_PROVIDER`          | `ollama`                         | Motor LLM inicial: `ollama`, `openrouter`, `openai` ou `groq` (troca pela interface) |
+| `HTTP2_ENABLED`         | `true`                           | Usa HTTP/2 nas chamadas HTTPS às APIs (LLMs e AI Guardrails)     |
 | `OPENROUTER_API_KEY`    | *(vazio)*                        | API key do OpenRouter. Vazio desabilita a opção OpenRouter       |
 | `OPENROUTER_MODEL`      | `openai/gpt-4o-mini`             | Modelo do OpenRouter (`fornecedor/modelo`)                       |
 | `OPENROUTER_API_URL`    | `https://openrouter.ai/api/v1/chat/completions` | Endpoint do OpenRouter                            |
@@ -490,7 +501,7 @@ redução de risco.**
 | `OPENAI_TIMEOUT`        | `60`                             | Timeout (s) das chamadas à OpenAI                                |
 | `OPENAI_ORG_ID` / `OPENAI_PROJECT_ID` | *(vazio)*          | Opcionais: cabeçalhos `OpenAI-Organization` / `OpenAI-Project`   |
 | `GROQ_API_KEY`          | *(vazio)*                        | API key do Groq. Vazio desabilita a opção Groq                   |
-| `GROQ_MODEL`            | `llama-3.1-8b-instant`           | Modelo do Groq                                                   |
+| `GROQ_MODEL`            | `openai/gpt-oss-120b`            | Modelo do Groq                                                   |
 | `GROQ_API_URL`          | `https://api.groq.com/openai/v1/chat/completions` | Endpoint do Groq                                |
 | `GROQ_TIMEOUT`          | `60`                             | Timeout (s) das chamadas ao Groq                                 |
 | `SYSTEM_PROMPT`         | *(vazio no código)*              | Prompt de sistema. O `.env.example` traz um exemplo para a demo   |
@@ -512,6 +523,14 @@ redução de risco.**
 > `enforce`). Referência: https://docs.lakera.ai/docs/api/guard
 
 ## Solução de problemas
+
+- **Log mostra `via HTTP/1.1` numa API na nuvem**: confira se o pacote `h2`
+  foi instalado (`pip install -r requirements.txt` instala `httpx[http2]`) e
+  se `HTTP2_ENABLED` não está `false`. Um proxy/inspeção TLS no caminho que
+  não negocie HTTP/2 também faz a conexão cair para HTTP/1.1 (sem erro).
+- **`ModuleNotFoundError: No module named 'httpx'`** depois de atualizar o
+  projeto: o cliente HTTP mudou de `requests` para `httpx`. Rode de novo
+  `pip install -r requirements.txt` no venv e reinicie o serviço.
 
 - **"Nao foi possivel falar com o modelo local (Ollama)"**: confirme que o
   serviço está no ar com `systemctl status ollama` e que `OLLAMA_HOST` está
