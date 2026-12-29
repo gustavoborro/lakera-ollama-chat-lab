@@ -2,11 +2,13 @@ import hmac
 import logging
 import os
 import re
+import ssl
 import threading
 import time
 import uuid
 
-import requests
+import certifi
+import httpx
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request
 
@@ -41,7 +43,7 @@ OPENAI_PROJECT_ID = os.getenv("OPENAI_PROJECT_ID", "")
 # A API key fica apenas no .env, nunca no codigo nem na interface web.
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_API_URL = os.getenv("GROQ_API_URL", "https://api.groq.com/openai/v1/chat/completions")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 GROQ_TIMEOUT = int(os.getenv("GROQ_TIMEOUT", "60"))
 
 LLM_PROVIDERS = ("ollama", "openrouter", "openai", "groq")
@@ -76,6 +78,36 @@ MAX_HISTORY_MESSAGES = 20
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
 log = app.logger
+
+# --- Cliente HTTP de saida (APIs das LLMs e do AI Guardrails) ---
+# HTTP/2 negociado via ALPN em conexoes HTTPS (OpenAI, OpenRouter, Groq, AI Guardrails).
+# Conexoes http:// em texto claro (ex: Ollama local) continuam em HTTP/1.1.
+# Um unico cliente compartilhado reaproveita as conexoes (multiplexacao HTTP/2) e e thread-safe.
+HTTP2_ENABLED = os.getenv("HTTP2_ENABLED", "true").lower() == "true"
+
+
+def build_tls_context():
+    # Verificacao de certificado sempre ativa; TLS 1.2 como versao minima.
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
+HTTP_CLIENT = httpx.Client(
+    http2=HTTP2_ENABLED,
+    verify=build_tls_context(),
+    limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60),
+)
+
+
+class LLMError(Exception):
+    """Falha ao obter resposta do motor LLM (rede, HTTP de erro ou resposta inesperada)."""
+
+
+def post_json(service, url, payload, headers=None, timeout=60):
+    resp = HTTP_CLIENT.post(url, json=payload, headers=headers, timeout=timeout)
+    log.info("%s respondeu %s via %s", service, resp.status_code, resp.http_version)
+    return resp
 
 
 def provider_configured(provider):
@@ -119,13 +151,19 @@ def with_system_prompt(conversation):
 
 
 def call_ollama(conversation):
-    resp = requests.post(
-        f"{OLLAMA_HOST}/api/chat",
-        json={"model": OLLAMA_MODEL, "messages": with_system_prompt(conversation), "stream": False},
-        timeout=OLLAMA_TIMEOUT,
-    )
-    resp.raise_for_status()
-    return resp.json()["message"]["content"]
+    try:
+        resp = post_json(
+            "Ollama",
+            f"{OLLAMA_HOST}/api/chat",
+            {"model": OLLAMA_MODEL, "messages": with_system_prompt(conversation), "stream": False},
+            timeout=OLLAMA_TIMEOUT,
+        )
+        resp.raise_for_status()
+        return resp.json()["message"]["content"]
+    except httpx.HTTPError as exc:
+        raise LLMError(f"falha ao chamar o Ollama: {exc}") from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise LLMError(f"resposta inesperada do Ollama: {exc}") from exc
 
 
 def call_chat_completions(label, url, api_key, model, timeout, conversation, extra_headers=None):
@@ -135,17 +173,20 @@ def call_chat_completions(label, url, api_key, model, timeout, conversation, ext
         "Content-Type": "application/json",
     }
     headers.update(extra_headers or {})
-    resp = requests.post(
-        url,
-        json={"model": model, "messages": with_system_prompt(conversation), "stream": False},
-        headers=headers,
-        timeout=timeout,
-    )
-    resp.raise_for_status()
     try:
+        resp = post_json(
+            label,
+            url,
+            {"model": model, "messages": with_system_prompt(conversation), "stream": False},
+            headers=headers,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"] or ""
+    except httpx.HTTPError as exc:
+        raise LLMError(f"falha ao chamar o {label}: {exc}") from exc
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise requests.RequestException(f"resposta inesperada do {label}: {exc}") from exc
+        raise LLMError(f"resposta inesperada do {label}: {exc}") from exc
 
 
 def call_openrouter(conversation):
@@ -186,7 +227,7 @@ def current_model(provider):
 
 def call_llm(provider, conversation):
     if not provider_configured(provider):
-        raise requests.RequestException(f"{PROVIDER_KEY_VARS.get(provider, provider)} nao configurada")
+        raise LLMError(f"{PROVIDER_KEY_VARS.get(provider, provider)} nao configurada")
     if provider == "openrouter":
         return call_openrouter(conversation)
     if provider == "openai":
@@ -210,14 +251,14 @@ def call_guardrails(conversation, metadata):
     }
     for attempt in range(2):
         try:
-            resp = requests.post(LAKERA_API_URL, json=payload, headers=headers, timeout=LAKERA_TIMEOUT)
+            resp = post_json("AI Guardrails", LAKERA_API_URL, payload, headers=headers, timeout=LAKERA_TIMEOUT)
             if resp.status_code in LAKERA_RETRY_STATUS and attempt == 0:
                 time.sleep(1)
                 continue
             resp.raise_for_status()
             return resp.json()
-        except (requests.RequestException, ValueError) as exc:
-            if attempt == 0 and isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        except (httpx.HTTPError, ValueError) as exc:
+            if attempt == 0 and isinstance(exc, httpx.TransportError):
                 continue
             raise GuardUnavailable(str(exc)) from exc
     raise GuardUnavailable("sem resposta valida do AI Guardrails")
@@ -370,7 +411,7 @@ def chat():
 
     try:
         result = process_turn(conversation, metadata)
-    except requests.RequestException:
+    except LLMError:
         provider = STATE["llm_provider"]
         log.exception("Falha ao chamar o motor LLM (%s)", provider)
         if provider == "openrouter":
@@ -445,7 +486,7 @@ def redteam_chat():
 
     try:
         result = process_turn(conversation, metadata)
-    except requests.RequestException:
+    except LLMError:
         log.exception("Falha ao chamar o motor LLM (red teaming, %s)", STATE["llm_provider"])
         return jsonify({"error": "modelo indisponivel"}), 502
 
