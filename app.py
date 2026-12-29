@@ -37,8 +37,15 @@ OPENAI_TIMEOUT = int(os.getenv("OPENAI_TIMEOUT", "60"))
 OPENAI_ORG_ID = os.getenv("OPENAI_ORG_ID", "")
 OPENAI_PROJECT_ID = os.getenv("OPENAI_PROJECT_ID", "")
 
-LLM_PROVIDERS = ("ollama", "openrouter", "openai")
-PROVIDER_KEY_VARS = {"openrouter": "OPENROUTER_API_KEY", "openai": "OPENAI_API_KEY"}
+# --- Groq (LLM na nuvem, API compativel com OpenAI) ---
+# A API key fica apenas no .env, nunca no codigo nem na interface web.
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_API_URL = os.getenv("GROQ_API_URL", "https://api.groq.com/openai/v1/chat/completions")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+GROQ_TIMEOUT = int(os.getenv("GROQ_TIMEOUT", "60"))
+
+LLM_PROVIDERS = ("ollama", "openrouter", "openai", "groq")
+PROVIDER_KEY_VARS = {"openrouter": "OPENROUTER_API_KEY", "openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY"}
 
 # Prompt de sistema do assistente. Ele e enviado ao Ollama e tambem ao
 # AI Guardrails com role "system" (assim ele nao e confundido com um ataque).
@@ -77,6 +84,8 @@ def provider_configured(provider):
         return bool(OPENROUTER_API_KEY)
     if provider == "openai":
         return bool(OPENAI_API_KEY)
+    if provider == "groq":
+        return bool(GROQ_API_KEY)
     return provider == "ollama"
 
 
@@ -120,7 +129,7 @@ def call_ollama(conversation):
 
 
 def call_chat_completions(label, url, api_key, model, timeout, conversation, extra_headers=None):
-    """Chamada no formato /v1/chat/completions, usado pela OpenAI e pelo OpenRouter."""
+    """Chamada no formato /v1/chat/completions, usado pela OpenAI, OpenRouter e Groq."""
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -161,11 +170,17 @@ def call_openai(conversation):
     )
 
 
+def call_groq(conversation):
+    return call_chat_completions("Groq", GROQ_API_URL, GROQ_API_KEY, GROQ_MODEL, GROQ_TIMEOUT, conversation)
+
+
 def current_model(provider):
     if provider == "openrouter":
         return OPENROUTER_MODEL
     if provider == "openai":
         return OPENAI_MODEL
+    if provider == "groq":
+        return GROQ_MODEL
     return OLLAMA_MODEL
 
 
@@ -176,6 +191,8 @@ def call_llm(provider, conversation):
         return call_openrouter(conversation)
     if provider == "openai":
         return call_openai(conversation)
+    if provider == "groq":
+        return call_groq(conversation)
     return call_ollama(conversation)
 
 
@@ -239,7 +256,7 @@ def screen(stage, conversation, metadata):
 
 
 def process_turn(conversation, metadata):
-    """Fluxo completo: input -> Guardrails -> LLM (Ollama, OpenRouter ou OpenAI) -> Guardrails (output)."""
+    """Fluxo completo: input -> Guardrails -> LLM (Ollama, OpenRouter, OpenAI ou Groq) -> Guardrails (output)."""
     provider = STATE["llm_provider"]
     guard_active = STATE["lakera_enabled"] and bool(LAKERA_API_KEY)
     detections = []
@@ -304,6 +321,7 @@ def status():
                 "ollama": {"configured": True, "model": OLLAMA_MODEL},
                 "openrouter": {"configured": bool(OPENROUTER_API_KEY), "model": OPENROUTER_MODEL},
                 "openai": {"configured": bool(OPENAI_API_KEY), "model": OPENAI_MODEL},
+                "groq": {"configured": bool(GROQ_API_KEY), "model": GROQ_MODEL},
             },
             "lakera_enabled": STATE["lakera_enabled"],
             "lakera_configured": bool(LAKERA_API_KEY),
@@ -359,6 +377,8 @@ def chat():
             return jsonify({"error": "Nao foi possivel falar com o OpenRouter (verifique API key, modelo e rede)."}), 502
         if provider == "openai":
             return jsonify({"error": "Nao foi possivel falar com a OpenAI (verifique API key, modelo e rede)."}), 502
+        if provider == "groq":
+            return jsonify({"error": "Nao foi possivel falar com o Groq (verifique API key, modelo e rede)."}), 502
         return jsonify({"error": "Nao foi possivel falar com o modelo local (Ollama)."}), 502
     return jsonify(result)
 

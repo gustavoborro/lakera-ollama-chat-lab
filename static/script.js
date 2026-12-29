@@ -6,8 +6,8 @@ const stateEl = document.getElementById("lakera-state");
 const providerEl = document.getElementById("provider-select");
 const modelBadgeEl = document.getElementById("model-badge");
 
-const PROVIDER_LABELS = { ollama: "Ollama (local)", openrouter: "OpenRouter (nuvem)", openai: "OpenAI (nuvem)" };
-const CLOUD_PROVIDERS = ["openrouter", "openai"];
+const PROVIDER_LABELS = { ollama: "Ollama (local)", openrouter: "OpenRouter (nuvem)", openai: "OpenAI (nuvem)", groq: "Groq (nuvem)" };
+const CLOUD_PROVIDERS = ["openrouter", "openai", "groq"];
 
 let history = [];
 let lakeraConfigured = false;

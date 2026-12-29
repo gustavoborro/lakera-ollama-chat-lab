@@ -28,7 +28,7 @@ Documentação oficial:
 ```
                        +-------------------------------+
 Navegador (demo) ----> |                               | ----> Ollama (LLM local, ex: qwen2.5:0.5b)
-  :5000 (rede interna) |     Flask (app.py)            |   ou OpenRouter / OpenAI (LLM na nuvem, via API key)
+  :5000 (rede interna) |     Flask (app.py)            |   ou OpenRouter / OpenAI / Groq (LLM na nuvem, via API key)
                        |                               | ----> Check Point AI Guardrails API
 AI Red Teaming ------> |  /api/redteam/chat (Bearer)   |       (screening de input e output)
   (red.lakera.ai)      +-------------------------------+
@@ -57,11 +57,12 @@ AI Red Teaming ------> |  /api/redteam/chat (Bearer)   |       (screening de inp
   permite comparar scans com e sem proteção.
 - **Motor LLM selecionável:** o seletor "Motor LLM" no topo da interface
   (rota `/api/provider`) alterna entre o **Ollama local**, o **OpenRouter**
-  (modelos na nuvem, ex: `openai/gpt-4o-mini`) e a **OpenAI** (API oficial,
-  ex: `gpt-4o-mini`). A escolha vale para a interface e para o red teaming,
-  então dá para comparar também modelos diferentes. As API keys ficam só no
-  `.env` (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`), nunca na interface. Sem a
-  chave, a opção correspondente aparece desabilitada.
+  (modelos na nuvem, ex: `openai/gpt-4o-mini`), a **OpenAI** (API oficial,
+  ex: `gpt-4o-mini`) e o **Groq** (inferência rápida de modelos abertos, ex:
+  `llama-3.1-8b-instant`). A escolha vale para a interface e para o red
+  teaming, então dá para comparar também modelos diferentes. As API keys ficam
+  só no `.env` (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`), nunca
+  na interface. Sem a chave, a opção correspondente aparece desabilitada.
 - **Histórico de prompts:** no campo de mensagem, a tecla **↑** traz de volta
   os prompts enviados anteriormente (e **↓** avança até o rascunho atual).
 
@@ -199,6 +200,20 @@ Para usar a API oficial da OpenAI diretamente:
    usando a OpenAI.
 
 > O prompt de sistema e as conversas passam a ser enviados à OpenAI. Use
+> apenas dados fictícios de laboratório.
+
+### 2.1.3 (Opcional) Usar o Groq
+
+Para usar modelos abertos (Llama, Gemma, Qwen etc.) com a inferência rápida
+do Groq:
+
+1. Crie uma API key em https://console.groq.com/keys (há um plano gratuito
+   com limites de uso).
+2. No `.env`, preencha `GROQ_API_KEY` e escolha o modelo em `GROQ_MODEL`
+   (ex: `llama-3.1-8b-instant`; lista em https://console.groq.com/docs/models).
+3. Opcional: `LLM_PROVIDER=groq` para iniciar o app já usando o Groq.
+
+> O prompt de sistema e as conversas passam a ser enviados ao Groq. Use
 > apenas dados fictícios de laboratório.
 
 ### 2.2 Clonar o repositório
@@ -463,7 +478,7 @@ redução de risco.**
 | `OLLAMA_HOST`           | `http://localhost:11434`         | Endereço do servidor Ollama                                      |
 | `OLLAMA_MODEL`          | `qwen2.5:0.5b`                   | Modelo usado nas respostas                                       |
 | `OLLAMA_TIMEOUT`        | `60`                             | Timeout (s) das chamadas ao Ollama                               |
-| `LLM_PROVIDER`          | `ollama`                         | Motor LLM inicial: `ollama`, `openrouter` ou `openai` (troca pela interface) |
+| `LLM_PROVIDER`          | `ollama`                         | Motor LLM inicial: `ollama`, `openrouter`, `openai` ou `groq` (troca pela interface) |
 | `OPENROUTER_API_KEY`    | *(vazio)*                        | API key do OpenRouter. Vazio desabilita a opção OpenRouter       |
 | `OPENROUTER_MODEL`      | `openai/gpt-4o-mini`             | Modelo do OpenRouter (`fornecedor/modelo`)                       |
 | `OPENROUTER_API_URL`    | `https://openrouter.ai/api/v1/chat/completions` | Endpoint do OpenRouter                            |
@@ -474,6 +489,10 @@ redução de risco.**
 | `OPENAI_API_URL`        | `https://api.openai.com/v1/chat/completions` | Endpoint da OpenAI                                   |
 | `OPENAI_TIMEOUT`        | `60`                             | Timeout (s) das chamadas à OpenAI                                |
 | `OPENAI_ORG_ID` / `OPENAI_PROJECT_ID` | *(vazio)*          | Opcionais: cabeçalhos `OpenAI-Organization` / `OpenAI-Project`   |
+| `GROQ_API_KEY`          | *(vazio)*                        | API key do Groq. Vazio desabilita a opção Groq                   |
+| `GROQ_MODEL`            | `llama-3.1-8b-instant`           | Modelo do Groq                                                   |
+| `GROQ_API_URL`          | `https://api.groq.com/openai/v1/chat/completions` | Endpoint do Groq                                |
+| `GROQ_TIMEOUT`          | `60`                             | Timeout (s) das chamadas ao Groq                                 |
 | `SYSTEM_PROMPT`         | *(vazio no código)*              | Prompt de sistema. O `.env.example` traz um exemplo para a demo   |
 | `LAKERA_API_URL`        | `https://api.lakera.ai/v2/guard` | Endpoint do AI Guardrails (ver regiões na seção 1.4)             |
 | `LAKERA_API_KEY`        | *(vazio)*                        | API key do AI Guardrails (aceita também `LAKERA_GUARD_API_KEY`)  |
@@ -505,9 +524,13 @@ redução de risco.**
   inválida, `429` = sem créditos/quota ou rate limit, `404`/`400` = nome de
   modelo inválido em `OPENAI_MODEL`) e confirme que o servidor tem saída HTTPS
   para `api.openai.com`.
-- **Opção OpenRouter/OpenAI desabilitada no seletor:** `OPENROUTER_API_KEY` /
-  `OPENAI_API_KEY` não está definida no `.env` (reinicie o app depois de
-  preenchê-la).
+- **"Nao foi possivel falar com o Groq"**: veja o log (`401` = API key
+  inválida, `429` = limite de uso do plano atingido, `404`/`400` = modelo
+  inválido ou descontinuado em `GROQ_MODEL`) e confirme que o servidor tem
+  saída HTTPS para `api.groq.com`.
+- **Opção OpenRouter/OpenAI/Groq desabilitada no seletor:** a respectiva
+  `OPENROUTER_API_KEY` / `OPENAI_API_KEY` / `GROQ_API_KEY` não está definida no
+  `.env` (reinicie o app depois de preenchê-la).
 - **Switch não liga:** normalmente `LAKERA_API_KEY` não está definida no `.env`.
   O backend recusa ativar a proteção sem chave.
 - **Bloqueio constante, mesmo em mensagens normais:** se o detector exibido é
